@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Muzik
+GenericName=Music Player
+Comment=Play your music library and internet radio
+Exec=muzik
+Icon=io.github.jridder.Muzik
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Player;GTK;GNOME;
+Keywords=music;audio;player;radio;stream;library;flac;mp3;
+StartupNotify=true
+SingleMainWindow=true

@@ -1,0 +1,96 @@
+{
+    "id": "io.github.jridder.Muzik",
+    "runtime": "org.gnome.Platform",
+    "runtime-version": "51",
+    "sdk": "org.gnome.Sdk",
+    "sdk-extensions": [
+        "org.freedesktop.Sdk.Extension.rust-stable",
+        "org.freedesktop.Sdk.Extension.llvm23"
+    ],
+    "command": "muzik",
+    "finish-args": [
+        "--share=ipc",
+        "--share=network",
+        "--socket=wayland",
+        "--socket=fallback-x11",
+        "--device=dri",
+        "--socket=pulseaudio",
+        "--filesystem=xdg-run/pipewire-0",
+        "--filesystem=xdg-music:ro",
+        "--own-name=org.mpris.MediaPlayer2.io.github.jridder.Muzik"
+    ],
+    "cleanup": [
+        "/include",
+        "/lib/pkgconfig",
+        "*.a",
+        "*.la"
+    ],
+    "modules": [
+        {
+            "name": "libvlc",
+            "buildsystem": "meson",
+            "config-opts": [
+                "--buildtype=release",
+                "-Dvlc=false",
+                "-Dtests=disabled",
+                "-Dqt=disabled",
+                "-Dskins2=disabled",
+                "-Drust=disabled",
+                "-Dnls=disabled",
+                "-Dupdate-check=disabled",
+                "-Dlua=disabled"
+            ],
+            "cleanup": [
+                "/share/doc",
+                "/share/vlc/lua",
+                "/share/applications",
+                "/share/icons",
+                "/share/metainfo",
+                "/share/kde4"
+            ],
+            "sources": [
+                {
+                    "type": "git",
+                    "url": "https://code.videolan.org/videolan/vlc.git",
+                    "commit": "f3db8b220690aafc1477e12677c19ee1a02714a3"
+                }
+            ]
+        },
+        {
+            "name": "muzik",
+            "buildsystem": "simple",
+            "build-options": {
+                "append-path": "/usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm23/bin",
+                "env": {
+                    "CARGO_HOME": "/run/build/muzik/cargo",
+                    "LIBCLANG_PATH": "/usr/lib/sdk/llvm23/lib"
+                },
+                "build-args": [
+                    "--share=network"
+                ]
+            },
+            "build-commands": [
+                "cargo build --release --locked",
+                "install -Dm755 target/release/muzik /app/bin/muzik",
+                "install -Dm644 data/io.github.jridder.Muzik.desktop /app/share/applications/io.github.jridder.Muzik.desktop",
+                "install -Dm644 data/io.github.jridder.Muzik.metainfo.xml /app/share/metainfo/io.github.jridder.Muzik.metainfo.xml",
+                "install -Dm644 data/icons/hicolor/scalable/apps/io.github.jridder.Muzik.svg /app/share/icons/hicolor/scalable/apps/io.github.jridder.Muzik.svg",
+                "install -Dm644 data/icons/hicolor/symbolic/apps/io.github.jridder.Muzik-symbolic.svg /app/share/icons/hicolor/symbolic/apps/io.github.jridder.Muzik-symbolic.svg"
+            ],
+            "sources": [
+                {
+                    "type": "dir",
+                    "path": "../..",
+                    "skip": [
+                        "target",
+                        "vlc-master",
+                        "roomcast",
+                        ".flatpak-builder",
+                        "build-dir",
+                        "repo"
+                    ]
+                }
+            ]
+        }
+    ]
+}

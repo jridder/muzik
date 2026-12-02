@@ -1,0 +1,12 @@
+[package]
+name = "muzik-vlc"
+version = "0.1.0"
+description = "A small safe wrapper over libVLC 4 for Muzik"
+edition.workspace = true
+license = "LGPL-2.1-or-later"
+
+[lib]
+name = "vlc"
+
+[dependencies]
+vlc-sys = { path = "../vlc-sys", package = "muzik-vlc-sys" }

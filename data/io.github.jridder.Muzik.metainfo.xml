@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.jridder.Muzik</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Muzik</name>
+  <summary>Play your music library and internet radio</summary>
+  <description>
+    <p>
+      Muzik plays the music in your folders and internet radio, in a window
+      that shows the sound as it plays.
+    </p>
+    <ul>
+      <li>Browse by song, album and artist, with cover art</li>
+      <li>Gapless playback from one track to the next</li>
+      <li>Internet radio with bookmarks and now-playing titles</li>
+      <li>A live spectrum or level graph of what you hear</li>
+      <li>Plays nearly any format, thanks to libVLC</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.jridder.Muzik.desktop</launchable>
+  <developer id="io.github.jridder">
+    <name>The Muzik developers</name>
+  </developer>
+  <url type="homepage">https://github.com/jridder/muzik</url>
+  <url type="bugtracker">https://github.com/jridder/muzik/issues</url>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <releases>
+    <release version="0.1.0" date="2026-12-02">
+      <description>
+        <p>First version: library, albums, artists, internet radio with bookmarks, gapless playback, spectrum graph and media controls.</p>
+      </description>
+    </release>
+  </releases>
+</component>

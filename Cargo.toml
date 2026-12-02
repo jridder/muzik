@@ -1,0 +1,38 @@
+[workspace]
+members = [".", "crates/vlc-sys", "crates/vlc"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/jridder/muzik"
+
+[package]
+name = "muzik"
+version = "0.1.0"
+description = "A music player for GNOME: local libraries and internet radio, powered by libVLC"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vlc = { path = "crates/vlc", package = "muzik-vlc" }
+gtk = { version = "0.11", package = "gtk4", features = ["v4_20"] }
+adw = { version = "0.9", package = "libadwaita", features = ["v1_8"] }
+pipewire = { version = "0.10", features = ["v1_2_0"] }
+realfft = "3.5"
+async-channel = "2.5"
+rusqlite = { version = "0.43", features = ["bundled"] }
+lofty = "0.25"
+walkdir = "2.5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2.5"
+mpris-server = "0.11"
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+log = "0.4"
+env_logger = "0.11"
+
+[profile.release]
+lto = "thin"

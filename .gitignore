@@ -1,0 +1,9 @@
+/target
+# Reference trees kept next to the project, not part of it
+/vlc-master/
+/roomcast/
+# Flatpak builds
+/.flatpak-builder/
+/build-dir/
+/repo/
+*.flatpak
