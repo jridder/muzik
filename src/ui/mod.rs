@@ -8,6 +8,8 @@ mod pages;
 mod script;
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -15,7 +17,8 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use crate::engine::{Engine, EngineEvent, State, StopReason};
-use crate::library::{self, Library, Track};
+use crate::covers::{self, Covers, Request};
+use crate::library::{self, Cover, Library, Track};
 use crate::queue::{Item, Queue};
 use crate::settings::{Dirs, Settings};
 use nowplaying::NowPlaying;
@@ -40,10 +43,34 @@ pub struct App {
     /// Queue index of what is being heard.
     pub heard_index: Cell<Option<usize>>,
     /// What the now-playing bar shows, to update it only on change.
-    shown: RefCell<(String, String)>,
+    shown: RefCell<Shown>,
+    covers: Covers,
+    /// Online cover lookups done (from the library database), by key.
+    cover_db: RefCell<HashMap<String, Cover>>,
+    /// Lookups asked for in this run.
+    cover_asked: RefCell<HashSet<String>>,
     pub queue_wired: Cell<bool>,
     pub folders_changed: RefCell<Option<Rc<dyn Fn()>>>,
     pub mpris: RefCell<Option<Rc<crate::mpris::Mpris>>>,
+}
+
+/// What is playing, as shown in the now-playing bar and told to MPRIS.
+#[derive(Default, Clone, PartialEq, Debug)]
+pub struct Shown {
+    pub title: String,
+    pub subtitle: String,
+    pub artist: String,
+    pub album: String,
+    pub art: Option<PathBuf>,
+}
+
+/// Misses are looked up again after this long (seconds).
+const COVER_RETRY: i64 = 30 * 24 * 3600;
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 const CSS: &str = "
@@ -57,7 +84,12 @@ row.playing { font-weight: bold; }
 ";
 
 pub fn run() -> glib::ExitCode {
-    let app = adw::Application::builder().application_id(crate::APP_ID).build();
+    let mut b = adw::Application::builder().application_id(crate::APP_ID);
+    // Test runs keep to themselves, even with Muzik open.
+    if std::env::var_os("MUZIK_HOME").is_some() {
+        b = b.flags(gio::ApplicationFlags::NON_UNIQUE);
+    }
+    let app = b.build();
     app.connect_startup(|_| {
         let css = gtk::CssProvider::new();
         css.load_from_string(CSS);
@@ -100,6 +132,11 @@ impl App {
         let library = Library::open(&dirs.library_db()).map_err(|e| format!("The library can't be opened: {e}"))?;
         let (tx, rx) = async_channel::unbounded();
         let engine = Engine::new(tx)?;
+        // Covers whose file has gone (the cache was cleared) are looked up again.
+        let mut cover_db = library.covers();
+        cover_db.retain(|_, c| c.art.as_ref().is_none_or(|p| p.is_file()));
+        let (cover_tx, cover_rx) = async_channel::unbounded();
+        let covers = Covers::start(dirs.art(), cover_tx);
 
         let window = adw::ApplicationWindow::builder()
             .application(gapp)
@@ -196,6 +233,9 @@ impl App {
             rescan_again: Cell::new(false),
             heard_index: Cell::new(None),
             shown: Default::default(),
+            covers,
+            cover_db: RefCell::new(cover_db),
+            cover_asked: Default::default(),
             queue_wired: Cell::new(false),
             folders_changed: Default::default(),
             mpris: Default::default(),
@@ -210,6 +250,13 @@ impl App {
         app.rescan();
         crate::mpris::start(&app);
 
+        let weak = Rc::downgrade(&app);
+        glib::spawn_future_local(async move {
+            while let Ok(found) = cover_rx.recv().await {
+                let Some(a) = weak.upgrade() else { break };
+                a.cover_found(found);
+            }
+        });
         // libVLC events, on the main loop.
         let a = app.clone();
         glib::spawn_future_local(async move {
@@ -373,6 +420,21 @@ impl App {
         .map(|(name, idx)| (name, idx.into_iter().map(|i| albums[i].clone()).collect()))
         .collect();
 
+        for al in &albums {
+            if al.art.borrow().is_some() {
+                continue;
+            }
+            match self.cover_db.borrow().get(&al.key()).and_then(|c| c.art.clone()) {
+                Some(p) => {
+                    al.art.replace(Some(p));
+                }
+                None if !al.title.is_empty() && !al.artist.is_empty() => {
+                    self.want_cover(Request::Album { artist: al.artist.clone(), album: al.title.clone() });
+                }
+                None => {}
+            }
+        }
+
         let p = &self.pages;
         let objs: Vec<glib::BoxedAnyObject> = tracks.iter().map(|t| glib::BoxedAnyObject::new(t.clone())).collect();
         p.songs_store.splice(0, p.songs_store.n_items(), &objs);
@@ -457,6 +519,109 @@ impl App {
                 }
             }
         });
+    }
+
+    // ----- Covers ------------------------------------------------------------
+
+    /// Starts an online lookup, unless it was done (or is off).
+    fn want_cover(&self, r: Request) {
+        if !self.settings.borrow().online_covers {
+            return;
+        }
+        let key = r.key();
+        if let Some(c) = self.cover_db.borrow().get(&key)
+            && (c.art.is_some() || unix_now() - c.checked < COVER_RETRY)
+        {
+            return;
+        }
+        if self.cover_asked.borrow_mut().insert(key) {
+            self.covers.request(r);
+        }
+    }
+
+    /// Asks again for what is missing (after turning lookups on).
+    pub fn look_for_covers(self: &Rc<Self>) {
+        self.cover_asked.borrow_mut().clear();
+        for i in 0..self.pages.albums_store.n_items() {
+            let Some(o) = self.pages.albums_store.item(i).and_downcast::<glib::BoxedAnyObject>() else { continue };
+            let al = o.borrow::<Rc<library::Album>>().clone();
+            if al.art.borrow().is_none() && !al.title.is_empty() && !al.artist.is_empty() {
+                self.want_cover(Request::Album { artist: al.artist.clone(), album: al.title.clone() });
+            }
+        }
+    }
+
+    fn cover_found(&self, f: covers::Found) {
+        let key = f.request.key();
+        if f.offline {
+            // Try again another time.
+            self.cover_asked.borrow_mut().remove(&key);
+            return;
+        }
+        let cover = Cover { art: f.art.clone(), album: f.album, checked: unix_now() };
+        if let Err(e) = self.library.borrow().set_cover(&key, &cover) {
+            log::warn!("couldn't remember a cover: {e}");
+        }
+        self.cover_db.borrow_mut().insert(key.clone(), cover);
+        let (Some(art), Request::Album { .. }) = (f.art, &f.request) else { return };
+        // Show it on the album's tile (the artist pages share the album).
+        let store = &self.pages.albums_store;
+        for i in 0..store.n_items() {
+            let Some(o) = store.item(i).and_downcast::<glib::BoxedAnyObject>() else { continue };
+            let al = o.borrow::<Rc<library::Album>>().clone();
+            if al.art.borrow().is_none() && al.key() == key {
+                al.art.replace(Some(art.clone()));
+                // A new object, or the grid keeps the tile as it is.
+                store.splice(i, 1, &[glib::BoxedAnyObject::new(al)]);
+            }
+        }
+    }
+
+    /// Artist and title of the song a station says it is playing.
+    fn stream_song(item: &Item) -> Option<(String, String)> {
+        let title = item.info.lock().unwrap().title.clone()?;
+        covers::split_stream_title(&title)
+    }
+
+    /// What to show for `item`, with covers found online.
+    fn describe(&self, item: Option<&Rc<Item>>) -> Shown {
+        let Some(item) = item else {
+            return Shown { title: "Not Playing".into(), ..Default::default() };
+        };
+        let mut s = Shown { title: item.title(), subtitle: item.subtitle(), ..Default::default() };
+        let db = self.cover_db.borrow();
+        match &item.source {
+            crate::queue::Source::Track(t) => {
+                s.artist = t.artist.clone();
+                s.album = t.album.clone();
+                s.art = t.art.clone().or_else(|| {
+                    db.get(&library::album_key(t.album_key_artist(), &t.album)).and_then(|c| c.art.clone())
+                });
+            }
+            crate::queue::Source::Stream { .. } => {
+                s.artist = s.subtitle.clone();
+                if let Some((artist, song)) = Self::stream_song(item) {
+                    let key = covers::song_key(&artist, &song);
+                    match db.get(&key) {
+                        Some(c) => {
+                            s.art = c.art.clone();
+                            if let Some(al) = &c.album {
+                                s.subtitle = format!("{} · {al}", s.subtitle);
+                                s.album = al.clone();
+                            }
+                        }
+                        None => {
+                            drop(db);
+                            self.want_cover(Request::Song { artist: artist.clone(), title: song.clone() });
+                        }
+                    }
+                    // For MPRIS: the song, by its artist, on the station.
+                    s.artist = artist;
+                    s.title = song;
+                }
+            }
+        }
+        s
     }
 
     // ----- Playback ----------------------------------------------------------
@@ -614,35 +779,36 @@ impl App {
         }
         if let Some(m) = self.mpris.borrow().as_ref() {
             let len = self.queue.borrow().items.len();
-            m.update(self.is_playing(), item.as_ref(), self.current_index(), len, position, length);
+            let shown = item.is_some().then(|| self.shown.borrow().clone());
+            m.update(self.is_playing(), shown.as_ref(), self.current_index(), len, position, length);
         }
     }
 
     /// Shows `item` in the now-playing bar; returns whether anything changed.
     fn show_item(&self, item: Option<&Rc<Item>>) -> bool {
-        let (title, subtitle) = match item {
-            Some(i) => (i.title(), i.subtitle()),
-            None => ("Not Playing".to_string(), String::new()),
-        };
-        let changed = {
-            let shown = self.shown.borrow();
-            shown.0 != title || shown.1 != subtitle
-        };
-        if !changed {
+        let new = self.describe(item);
+        if *self.shown.borrow() == new {
             return false;
         }
+        // The bar shows a stream by name, with the song under it.
+        let title = match item {
+            Some(i) if i.is_stream() => i.title(),
+            _ => new.title.clone(),
+        };
         self.np.title.set_text(&title);
-        self.np.subtitle.set_text(&subtitle);
+        self.np.subtitle.set_text(&new.subtitle);
         self.np.title.set_tooltip_text(Some(&title));
-        self.np.subtitle.set_tooltip_text(Some(&subtitle));
-        art::set_image(&self.np.art, &self.art, item.and_then(|i| i.art()), 48);
-        self.np.art.set_overflow(gtk::Overflow::Hidden);
+        self.np.subtitle.set_tooltip_text(Some(&new.subtitle));
+        if self.shown.borrow().art != new.art || item.is_none() {
+            art::set_image(&self.np.art, &self.art, new.art.as_deref(), 48);
+            self.np.art.set_overflow(gtk::Overflow::Hidden);
+        }
         let is_stream = item.is_some_and(|i| i.is_stream());
         self.np.bookmark.set_visible(is_stream);
         if is_stream {
             self.np.position.set_sensitive(false);
         }
-        self.shown.replace((title, subtitle));
+        self.shown.replace(new);
         self.update_bookmark_button();
         true
     }

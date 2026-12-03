@@ -133,13 +133,6 @@ impl Item {
             _ => None,
         }
     }
-
-    pub fn art(&self) -> Option<&std::path::Path> {
-        match &self.source {
-            Source::Track(t) => t.art.as_deref(),
-            Source::Stream { .. } => None,
-        }
-    }
 }
 
 #[derive(Default)]

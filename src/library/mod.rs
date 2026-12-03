@@ -37,8 +37,34 @@ pub struct Album {
     pub title: String,
     pub artist: String,
     pub year: Option<i32>,
-    pub art: Option<PathBuf>,
+    /// From the files, or found online later (hence changeable).
+    pub art: std::cell::RefCell<Option<PathBuf>>,
     pub tracks: Vec<Rc<Track>>,
+}
+
+impl Album {
+    pub fn key(&self) -> String {
+        album_key(&self.artist, &self.title)
+    }
+
+    pub fn art(&self) -> Option<PathBuf> {
+        self.art.borrow().clone()
+    }
+}
+
+/// How an album is known in the covers table.
+pub fn album_key(artist: &str, album: &str) -> String {
+    format!("album\u{1f}{}\u{1f}{}", artist.to_lowercase(), album.to_lowercase())
+}
+
+/// The result of an online cover lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cover {
+    pub art: Option<PathBuf>,
+    /// The album a radio song is from.
+    pub album: Option<String>,
+    /// Unix time of the lookup.
+    pub checked: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +100,12 @@ CREATE TABLE IF NOT EXISTS stations (
     name TEXT NOT NULL,
     url TEXT NOT NULL,
     position INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS covers (
+    key TEXT PRIMARY KEY,
+    art TEXT,
+    album TEXT,
+    checked INTEGER NOT NULL
 );
 ";
 
@@ -178,6 +210,32 @@ impl Library {
         tx.commit()
     }
 
+    /// Online cover lookups done so far, by key.
+    pub fn covers(&self) -> std::collections::HashMap<String, Cover> {
+        let mut st = self.db.prepare("SELECT key, art, album, checked FROM covers").unwrap();
+        st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Cover {
+                    art: r.get::<_, Option<String>>(1)?.map(PathBuf::from),
+                    album: r.get(2)?,
+                    checked: r.get(3)?,
+                },
+            ))
+        })
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect()
+    }
+
+    pub fn set_cover(&self, key: &str, c: &Cover) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO covers (key, art, album, checked) VALUES (?1, ?2, ?3, ?4)",
+            params![key, c.art.as_ref().map(|p| p.to_string_lossy().into_owned()), c.album, c.checked],
+        )?;
+        Ok(())
+    }
+
     pub fn stations(&self) -> Vec<Station> {
         let mut st = self
             .db
@@ -232,8 +290,8 @@ pub fn albums(tracks: &[Rc<Track>]) -> Vec<Album> {
         match out.last_mut() {
             Some(a) if a.title == t.album && a.artist == artist => {
                 a.year = a.year.or(t.year);
-                if a.art.is_none() {
-                    a.art = t.art.clone();
+                if a.art.borrow().is_none() {
+                    a.art.replace(t.art.clone());
                 }
                 a.tracks.push(t.clone());
             }
@@ -241,7 +299,7 @@ pub fn albums(tracks: &[Rc<Track>]) -> Vec<Album> {
                 title: t.album.clone(),
                 artist: artist.to_string(),
                 year: t.year,
-                art: t.art.clone(),
+                art: t.art.clone().into(),
                 tracks: vec![t.clone()],
             }),
         }
@@ -322,5 +380,18 @@ mod tests {
         assert_eq!(lib.station_by_url(&s.url).unwrap().name, "Renamed");
         lib.remove_station(s.id).unwrap();
         assert_eq!(lib.stations().len(), 1);
+    }
+
+    #[test]
+    fn covers_round_trip() {
+        let lib = Library::in_memory();
+        let key = album_key("Radiohead", "Kid A");
+        assert_eq!(key, album_key("radiohead", "KID A"));
+        let c = Cover { art: Some("/a/b.jpg".into()), album: None, checked: 5 };
+        lib.set_cover(&key, &c).unwrap();
+        lib.set_cover("miss", &Cover { art: None, album: None, checked: 6 }).unwrap();
+        let all = lib.covers();
+        assert_eq!(all[&key], c);
+        assert_eq!(all["miss"].art, None);
     }
 }

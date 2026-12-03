@@ -12,6 +12,8 @@ pub struct Settings {
     pub volume: f64,
     /// "spectrum" or "levels".
     pub graph: String,
+    /// Look up missing album covers (and radio songs' covers) online.
+    pub online_covers: bool,
 }
 
 impl Default for Settings {
@@ -21,6 +23,7 @@ impl Default for Settings {
             folders: music.into_iter().filter(|p| p.is_dir()).collect(),
             volume: 0.8,
             graph: "spectrum".into(),
+            online_covers: true,
         }
     }
 }

@@ -1,3 +1,4 @@
+mod covers;
 mod engine;
 mod library;
 mod mpris;

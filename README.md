@@ -4,7 +4,10 @@ A music player for GNOME: your music library and internet radio, with a live
 graph of the sound as you hear it.
 
 - **Library**: songs, albums and artists from your music folders, with cover art
-  (embedded, or `cover.jpg`/`folder.jpg` next to the files)
+  (embedded, or `cover.jpg`/`folder.jpg` next to the files). Albums without
+  one get their cover from MusicBrainz and the Cover Art Archive (or the
+  iTunes search); internet radio shows the cover and album of the song
+  playing. This can be turned off in Preferences.
 - **Internet radio**: play any stream URL (`.pls` and `.m3u` playlists too),
   bookmark the ones you like, and see what's playing (station names and
   now-playing titles from ICY metadata)

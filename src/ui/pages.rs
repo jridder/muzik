@@ -317,7 +317,7 @@ pub fn wire(app: &Rc<App>) {
         let img = b.first_child().and_downcast::<gtk::Image>().unwrap();
         let title = img.next_sibling().and_downcast::<gtk::Label>().unwrap();
         let artist = title.next_sibling().and_downcast::<gtk::Label>().unwrap();
-        art::set_image(&img, &a.art, album.art.as_deref(), 160);
+        art::set_image(&img, &a.art, album.art().as_deref(), 160);
         title.set_text(if album.title.is_empty() { "Unknown Album" } else { &album.title });
         artist.set_text(if album.artist.is_empty() { "Unknown Artist" } else { &album.artist });
     });
@@ -402,7 +402,7 @@ pub fn album_page(app: &Rc<App>, album: &Rc<Album>) -> adw::NavigationPage {
     content.set_margin_end(12);
 
     let head = gtk::Box::new(gtk::Orientation::Horizontal, 18);
-    let img = art::image(&app.art, album.art.as_deref(), 180);
+    let img = art::image(&app.art, album.art().as_deref(), 180);
     img.set_overflow(gtk::Overflow::Hidden);
     head.append(&img);
     let info = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -526,7 +526,7 @@ pub fn artist_page(app: &Rc<App>, name: &str, albums: &[Rc<Album>]) -> adw::Navi
             ))
             .activatable(true)
             .build();
-        let img = art::image(&app.art, al.art.as_deref(), 56);
+        let img = art::image(&app.art, al.art().as_deref(), 56);
         img.set_overflow(gtk::Overflow::Hidden);
         img.set_margin_top(6);
         img.set_margin_bottom(6);

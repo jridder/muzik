@@ -6,8 +6,7 @@ use std::rc::{Rc, Weak};
 use gtk::glib;
 use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Player, Time, TrackId};
 
-use crate::queue::Item;
-use crate::ui::App;
+use crate::ui::{self, App};
 
 /// What was last told to the bus, to only send changes.
 #[derive(Default, PartialEq, Clone)]
@@ -101,7 +100,7 @@ impl Mpris {
     pub fn update(
         &self,
         playing: bool,
-        item: Option<&Rc<Item>>,
+        item: Option<&ui::Shown>,
         index: Option<usize>,
         queue_len: usize,
         position_us: Option<i64>,
@@ -114,12 +113,8 @@ impl Mpris {
             (Some(_), false) => PlaybackStatus::Paused,
         };
         let track = item.map(|i| {
-            let (artist, album) = match &i.source {
-                crate::queue::Source::Track(t) => (t.artist.clone(), t.album.clone()),
-                crate::queue::Source::Stream { .. } => (i.subtitle(), String::new()),
-            };
-            let art = i.art().map(|p| format!("file://{}", p.display()));
-            (i.title(), artist, album, length_us, art)
+            let art = i.art.as_ref().and_then(|p| url::Url::from_file_path(p).ok()).map(String::from);
+            (i.title.clone(), i.artist.clone(), i.album.clone(), length_us, art)
         });
         let new = Shown {
             status: Some(format!("{status:?}")),

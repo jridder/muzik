@@ -86,6 +86,25 @@ pub fn preferences(app: &Rc<App>) {
     rescan.set_action_name(Some("app.rescan"));
     rescan_group.add(&rescan);
     page.add(&rescan_group);
+    let covers_group = adw::PreferencesGroup::builder().title("Covers").build();
+    let online = adw::SwitchRow::builder()
+        .title("Find Missing Covers Online")
+        .subtitle(
+            "Albums without a cover are looked up on MusicBrainz and the Cover Art Archive, \
+             and the songs internet radio plays on Apple's iTunes search",
+        )
+        .active(app.settings.borrow().online_covers)
+        .build();
+    let a = app.clone();
+    online.connect_active_notify(move |row| {
+        a.settings.borrow_mut().online_covers = row.is_active();
+        a.save_settings();
+        if row.is_active() {
+            a.look_for_covers();
+        }
+    });
+    covers_group.add(&online);
+    page.add(&covers_group);
     dialog.add(&page);
 
     let rows: Rows = Default::default();
