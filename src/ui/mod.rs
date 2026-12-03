@@ -51,6 +51,8 @@ pub struct App {
     /// Lookups asked for in this run.
     cover_asked: RefCell<HashSet<String>>,
     pub queue_wired: Cell<bool>,
+    /// Songs skipped in a row because they wouldn't play.
+    failures: Cell<usize>,
     pub folders_changed: RefCell<Option<Rc<dyn Fn()>>>,
     pub mpris: RefCell<Option<Rc<crate::mpris::Mpris>>>,
     /// Library tracks by path (playlists keep paths).
@@ -245,6 +247,7 @@ impl App {
             cover_db: RefCell::new(cover_db),
             cover_asked: Default::default(),
             queue_wired: Cell::new(false),
+            failures: Cell::new(0),
             folders_changed: Default::default(),
             mpris: Default::default(),
             tracks_by_path: Default::default(),
@@ -836,15 +839,38 @@ impl App {
         self.engine.heard().and_then(|h| h.time_us)
     }
 
-    pub fn toggle_play(&self) {
+    pub fn toggle_play(self: &Rc<Self>) {
         match self.engine.state() {
             State::Playing | State::Opening => self.engine.set_paused(true),
             State::Paused => self.engine.set_paused(false),
+            _ if self.queue.borrow().items.is_empty() => self.play_all_songs(),
             _ => {
                 let i = self.current_index().unwrap_or(0);
                 self.play_index(i);
             }
         }
+    }
+
+    /// Play with nothing queued: every song, as the Songs table lists them
+    /// (shuffled when shuffle is on).
+    fn play_all_songs(self: &Rc<Self>) {
+        let Some(model) = self.pages.songs_view.model() else { return };
+        let tracks: Vec<Rc<Track>> = (0..model.n_items())
+            .filter_map(|i| model.item(i).and_downcast::<glib::BoxedAnyObject>())
+            .map(|o| o.borrow::<Rc<Track>>().clone())
+            .collect();
+        if tracks.is_empty() {
+            self.toast("No songs yet: add a music folder in Preferences");
+            return;
+        }
+        let start = if self.queue.borrow().shuffled() {
+            let mut i: Vec<usize> = (0..tracks.len()).collect();
+            crate::queue::shuffle(&mut i);
+            i[0]
+        } else {
+            0
+        };
+        self.play_tracks(&tracks, start);
     }
 
     pub fn skip(&self, by: isize) {
@@ -913,7 +939,21 @@ impl App {
                         log::info!("retrying {} with libVLC's own http access", item.title());
                         self.play_index(i);
                     }
-                    Some((_, item)) => self.toast(&format!("Couldn't play “{}”", item.title())),
+                    Some((i, item)) => {
+                        self.toast(&format!("Couldn't play “{}”", item.title()));
+                        // A song that won't play: go on to the next, unless
+                        // libVLC already has, or nothing in the queue plays.
+                        let next = {
+                            let q = self.queue.borrow();
+                            let stuck = q.decoding.is_none_or(|d| d == i);
+                            let tries = self.failures.get() < q.items.len();
+                            q.following(i).filter(|&n| n != i && stuck && tries && !item.is_stream())
+                        };
+                        if let Some(n) = next {
+                            self.failures.set(self.failures.get() + 1);
+                            self.play_index(n);
+                        }
+                    }
                     None => self.toast(&format!("Couldn't play “{}”", media.mrl())),
                 }
             }
@@ -926,6 +966,7 @@ impl App {
         let index = heard.as_ref().and_then(|h| self.queue.borrow().index_of_generation(h.generation));
         if index.is_some() && index != self.heard_index.get() {
             self.heard_index.set(index);
+            self.failures.set(0);
             pages::refresh_queue(self);
         }
         let item = self.current_index().and_then(|i| self.queue.borrow().get(i));
