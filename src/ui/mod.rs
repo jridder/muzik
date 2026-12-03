@@ -20,7 +20,7 @@ use gtk::{gio, glib};
 use crate::engine::{Engine, EngineEvent, State, StopReason};
 use crate::covers::{self, Covers, Request};
 use crate::library::{self, Cover, Entry, Library, Track};
-use crate::queue::{Item, Queue};
+use crate::queue::{Item, Queue, Repeat};
 use crate::settings::{Dirs, Settings};
 use nowplaying::NowPlaying;
 use pages::Pages;
@@ -311,6 +311,16 @@ impl App {
         let a = self.clone();
         self.np.prev.connect_clicked(move |_| a.previous());
         let a = self.clone();
+        self.np.shuffle.connect_toggled(move |b| a.set_shuffle(b.is_active()));
+        let a = self.clone();
+        self.np.repeat.connect_clicked(move |_| a.set_repeat(a.repeat().cycle()));
+        let (shuffle, repeat) = {
+            let s = self.settings.borrow();
+            (s.shuffle, s.repeat)
+        };
+        self.set_shuffle(shuffle);
+        self.set_repeat(repeat);
+        let a = self.clone();
         self.np.position.connect_change_value(move |_, _, v| {
             a.seek_to((v * 1e6) as i64);
             glib::Propagation::Proceed
@@ -373,6 +383,10 @@ impl App {
         let a = self.clone();
         action("previous", Box::new(move || a.previous()));
         let a = self.clone();
+        action("shuffle", Box::new(move || a.set_shuffle(!a.np.shuffle.is_active())));
+        let a = self.clone();
+        action("repeat", Box::new(move || a.set_repeat(a.repeat().cycle())));
+        let a = self.clone();
         action(
             "search",
             Box::new(move || {
@@ -424,6 +438,8 @@ impl App {
         gapp.set_accels_for_action("app.play-pause", &["<Control>space"]);
         gapp.set_accels_for_action("app.next", &["<Control>Right"]);
         gapp.set_accels_for_action("app.previous", &["<Control>Left"]);
+        gapp.set_accels_for_action("app.shuffle", &["<Control>u"]);
+        gapp.set_accels_for_action("app.repeat", &["<Control>r"]);
     }
 
     pub fn toast(&self, text: &str) {
@@ -699,14 +715,46 @@ impl App {
 
     // ----- Playback ----------------------------------------------------------
 
-    pub fn play_tracks(&self, tracks: &[Rc<Track>], start: usize) {
+    pub fn play_tracks(self: &Rc<Self>, tracks: &[Rc<Track>], start: usize) {
         self.play_items(tracks.iter().cloned().map(Item::track).collect(), start);
     }
 
-    pub fn play_items(&self, items: Vec<Rc<Item>>, start: usize) {
-        let Some(first) = items.get(start).cloned() else { return };
-        log::info!("play {} (item {} of {})", first.title(), start + 1, items.len());
-        self.queue.borrow_mut().replace(items, start);
+    /// Replaces the queue with `items` and plays `items[start]`.
+    pub fn play_items(self: &Rc<Self>, items: Vec<Rc<Item>>, start: usize) {
+        if start >= items.len() {
+            return;
+        }
+        let start = self.queue.borrow_mut().replace(items, start);
+        self.start(start);
+        pages::refresh_queue(self);
+    }
+
+    /// Shuffle buttons: turns shuffling on and plays `items` from a random one.
+    pub fn play_shuffled(self: &Rc<Self>, mut items: Vec<Rc<Item>>) {
+        if items.is_empty() {
+            return;
+        }
+        self.queue.borrow_mut().set_shuffled(false, None);
+        self.set_shuffle(true);
+        crate::queue::shuffle(&mut items);
+        self.play_items(items, 0);
+    }
+
+    /// Plays queue item `i`.
+    pub fn play_index(&self, i: usize) {
+        if i < self.queue.borrow().items.len() {
+            self.queue.borrow_mut().start_at(i);
+            self.start(i);
+        }
+    }
+
+    fn start(&self, i: usize) {
+        let (first, len) = {
+            let q = self.queue.borrow();
+            let Some(first) = q.get(i) else { return };
+            (first, q.items.len())
+        };
+        log::info!("play {} (item {} of {len})", first.title(), i + 1);
         // Mark the starting item before libVLC reports it.
         self.heard_index.set(None);
         let Some(media) = first.media() else {
@@ -719,11 +767,53 @@ impl App {
         self.np.clear_position();
     }
 
-    /// Plays queue item `i`.
-    fn play_index(&self, i: usize) {
-        let items = self.queue.borrow().items.clone();
-        if i < items.len() {
-            self.play_items(items, i);
+    /// Turns shuffling on or off, keeping what is playing.
+    pub fn set_shuffle(self: &Rc<Self>, on: bool) {
+        if self.np.shuffle.is_active() != on {
+            // Comes back here through the button's toggled handler.
+            self.np.shuffle.set_active(on);
+            return;
+        }
+        let current = self.current_index();
+        let moved = self.queue.borrow_mut().set_shuffled(on, current);
+        log::debug!(
+            "shuffle {on}: now item {moved:?} of [{}]",
+            self.queue.borrow().items.iter().map(|i| i.title()).collect::<Vec<_>>().join(", ")
+        );
+        if moved != current {
+            self.heard_index.set(moved);
+        }
+        self.requeue_next();
+        pages::refresh_queue(self);
+        if self.settings.borrow().shuffle != on {
+            self.settings.borrow_mut().shuffle = on;
+            self.save_settings();
+        }
+    }
+
+    pub fn set_repeat(&self, r: Repeat) {
+        self.queue.borrow_mut().repeat = r;
+        self.np.set_repeat(r);
+        self.requeue_next();
+        if self.settings.borrow().repeat != r {
+            self.settings.borrow_mut().repeat = r;
+            self.save_settings();
+        }
+    }
+
+    pub fn repeat(&self) -> Repeat {
+        self.queue.borrow().repeat
+    }
+
+    /// After the order changed: tell libVLC what follows the item it is
+    /// decoding.
+    fn requeue_next(&self) {
+        let (decoding, next) = {
+            let q = self.queue.borrow();
+            (q.decoding.is_some(), q.next_to_decode())
+        };
+        if decoding {
+            self.engine.set_next(next.as_ref().and_then(|n| n.media()).as_ref());
         }
     }
 
@@ -758,13 +848,15 @@ impl App {
     }
 
     pub fn skip(&self, by: isize) {
-        let n = self.queue.borrow().items.len();
-        if let Some(i) = self.current_index() {
-            let j = i as isize + by;
-            if j >= 0 && (j as usize) < n {
-                self.play_index(j as usize);
-            }
+        let to = self.current_index().and_then(|i| self.queue.borrow().step(i, by));
+        if let Some(j) = to {
+            self.play_index(j);
         }
+    }
+
+    /// Whether Next (1) or Previous (-1) has somewhere to go.
+    pub fn can_skip(&self, by: isize) -> bool {
+        self.current_index().is_some_and(|i| self.queue.borrow().step(i, by).is_some())
     }
 
     /// Back to the start of the song, or to the previous one near its start.
@@ -851,9 +943,17 @@ impl App {
             self.np.set_position(h.time_us.unwrap_or(0), length);
         }
         if let Some(m) = self.mpris.borrow().as_ref() {
-            let len = self.queue.borrow().items.len();
             let shown = item.is_some().then(|| self.shown.borrow().clone());
-            m.update(self.is_playing(), shown.as_ref(), self.current_index(), len, position, length);
+            m.update(crate::mpris::State {
+                playing: self.is_playing(),
+                item: shown.as_ref(),
+                index: self.current_index(),
+                can_next: self.can_skip(1),
+                position_us: position,
+                length_us: length,
+                shuffle: self.queue.borrow().shuffled(),
+                repeat: self.repeat(),
+            });
         }
     }
 

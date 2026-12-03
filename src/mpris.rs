@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 use gtk::glib;
 use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Player, Time, TrackId};
 
+use crate::queue::Repeat;
 use crate::ui::{self, App};
 
 /// What was last told to the bus, to only send changes.
@@ -16,6 +17,28 @@ struct Shown {
     can_seek: bool,
     can_next: bool,
     can_prev: bool,
+    shuffle: bool,
+    repeat: Repeat,
+}
+
+/// What Muzik is doing, for [`Mpris::update`].
+pub struct State<'a> {
+    pub playing: bool,
+    pub item: Option<&'a ui::Shown>,
+    pub index: Option<usize>,
+    pub can_next: bool,
+    pub position_us: Option<i64>,
+    pub length_us: Option<i64>,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+}
+
+fn loop_status(r: Repeat) -> LoopStatus {
+    match r {
+        Repeat::Off => LoopStatus::None,
+        Repeat::All => LoopStatus::Playlist,
+        Repeat::One => LoopStatus::Track,
+    }
 }
 
 pub struct Mpris {
@@ -88,6 +111,22 @@ fn wire(player: &Player, app: &Weak<App>) {
         }
     });
     let a = app.clone();
+    player.connect_set_shuffle(move |_, on| {
+        if let Some(a) = a.upgrade() {
+            a.set_shuffle(on);
+        }
+    });
+    let a = app.clone();
+    player.connect_set_loop_status(move |_, l| {
+        if let Some(a) = a.upgrade() {
+            a.set_repeat(match l {
+                LoopStatus::None => Repeat::Off,
+                LoopStatus::Playlist => Repeat::All,
+                LoopStatus::Track => Repeat::One,
+            });
+        }
+    });
+    let a = app.clone();
     player.connect_set_position(move |_, _, pos| {
         if let Some(a) = a.upgrade() {
             a.seek_to(pos.as_micros());
@@ -97,15 +136,8 @@ fn wire(player: &Player, app: &Weak<App>) {
 
 impl Mpris {
     /// Brings the bus up to date (called a few times a second).
-    pub fn update(
-        &self,
-        playing: bool,
-        item: Option<&ui::Shown>,
-        index: Option<usize>,
-        queue_len: usize,
-        position_us: Option<i64>,
-        length_us: Option<i64>,
-    ) {
+    pub fn update(&self, st: State) {
+        let State { playing, item, index, can_next, position_us, length_us, shuffle, repeat } = st;
         self.player.set_position(Time::from_micros(position_us.unwrap_or(0)));
         let status = match (item, playing) {
             (None, _) => PlaybackStatus::Stopped,
@@ -120,8 +152,10 @@ impl Mpris {
             status: Some(format!("{status:?}")),
             track,
             can_seek: length_us.is_some(),
-            can_next: index.is_some_and(|i| i + 1 < queue_len),
+            can_next,
             can_prev: index.is_some(),
+            shuffle,
+            repeat,
         };
         let old = self.shown.replace(new.clone());
         if old == new {
@@ -158,6 +192,12 @@ impl Mpris {
                 }
                 if old.can_prev != new.can_prev {
                     player.set_can_go_previous(new.can_prev).await?;
+                }
+                if player.shuffle() != new.shuffle {
+                    player.set_shuffle(new.shuffle).await?;
+                }
+                if player.loop_status() != loop_status(new.repeat) {
+                    player.set_loop_status(loop_status(new.repeat)).await?;
                 }
                 Ok::<_, mpris_server::zbus::Error>(())
             }

@@ -14,6 +14,9 @@ pub struct Settings {
     pub graph: String,
     /// Look up missing album covers (and radio songs' covers) online.
     pub online_covers: bool,
+    /// Play the queue in a random order.
+    pub shuffle: bool,
+    pub repeat: crate::queue::Repeat,
 }
 
 impl Default for Settings {
@@ -24,6 +27,8 @@ impl Default for Settings {
             volume: 0.8,
             graph: "spectrum".into(),
             online_covers: true,
+            shuffle: false,
+            repeat: Default::default(),
         }
     }
 }

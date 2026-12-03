@@ -15,6 +15,9 @@ graph of the sound as you hear it.
 - **Internet radio**: play any stream URL (`.pls` and `.m3u` playlists too),
   bookmark the ones you like, and see what's playing (station names and
   now-playing titles from ICY metadata)
+- **Shuffle and repeat** (all or one song), from the bar, the keyboard
+  (<kbd>Ctrl</kbd>+<kbd>U</kbd>, <kbd>Ctrl</kbd>+<kbd>R</kbd>) or GNOME's media
+  controls; turning shuffle off puts the queue back in order
 - **Gapless playback** from one track to the next, whatever their formats
 - **The graph**: a spectrum (bass on the left) or a scrolling left/right level
   history — click it to switch

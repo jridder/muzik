@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gtk::pango;
 
 use super::graph::Graph;
+use crate::queue::Repeat;
 
 pub struct NowPlaying {
     pub root: gtk::Box,
@@ -17,6 +18,8 @@ pub struct NowPlaying {
     pub prev: gtk::Button,
     pub play: gtk::Button,
     pub next: gtk::Button,
+    pub shuffle: gtk::ToggleButton,
+    pub repeat: gtk::ToggleButton,
     pub position: gtk::Scale,
     pub elapsed: gtk::Label,
     pub length: gtk::Label,
@@ -91,9 +94,22 @@ impl NowPlaying {
         play.add_css_class("suggested-action");
         play.add_css_class("play-button");
         let next = icon_button("media-skip-forward-symbolic", "Next");
+        let toggle = |icon: &str, tip: &str| {
+            gtk::ToggleButton::builder()
+                .icon_name(icon)
+                .tooltip_text(tip)
+                .valign(gtk::Align::Center)
+                .css_classes(["flat", "circular"])
+                .build()
+        };
+        let shuffle = toggle("media-playlist-shuffle-symbolic", "Shuffle");
+        shuffle.update_property(&[gtk::accessible::Property::Label("Shuffle")]);
+        let repeat = toggle("media-playlist-repeat-symbolic", "Repeat: Off");
+        controls.append(&shuffle);
         controls.append(&prev);
         controls.append(&play);
         controls.append(&next);
+        controls.append(&repeat);
         row.append(&controls);
 
         let elapsed = gtk::Label::builder().css_classes(["numeric", "caption"]).label("").build();
@@ -142,6 +158,8 @@ impl NowPlaying {
             prev,
             play,
             next,
+            shuffle,
+            repeat,
             position,
             elapsed,
             length,
@@ -161,6 +179,19 @@ impl NowPlaying {
         };
         self.play.set_icon_name(icon);
         self.play.set_tooltip_text(Some(tip));
+    }
+
+    pub fn set_repeat(&self, r: Repeat) {
+        let (icon, tip) = match r {
+            Repeat::Off => ("media-playlist-repeat-symbolic", "Repeat: Off"),
+            Repeat::All => ("media-playlist-repeat-symbolic", "Repeat: All"),
+            Repeat::One => ("media-playlist-repeat-song-symbolic", "Repeat: This Song"),
+        };
+        self.repeat.set_icon_name(icon);
+        self.repeat.set_tooltip_text(Some(tip));
+        self.repeat.update_property(&[gtk::accessible::Property::Label(tip)]);
+        // Clicking toggles the button itself; it shows the mode instead.
+        self.repeat.set_active(r != Repeat::Off);
     }
 
     pub fn set_volume_icon(&self, v: f64) {

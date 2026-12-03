@@ -551,11 +551,7 @@ pub fn album_page(app: &Rc<App>, album: &Rc<Album>) -> adw::NavigationPage {
     play.connect_clicked(move |_| a.play_tracks(&tracks, 0));
     let a = app.clone();
     let tracks = album.tracks.clone();
-    shuffle.connect_clicked(move |_| {
-        let mut t = tracks.clone();
-        shuffle_vec(&mut t);
-        a.play_tracks(&t, 0);
-    });
+    shuffle.connect_clicked(move |_| a.play_shuffled(tracks.iter().cloned().map(Item::track).collect()));
 
     let clamp = adw::Clamp::builder().maximum_size(820).child(&content).build();
     let scroller = gtk::ScrolledWindow::builder().child(&clamp).vexpand(true).build();
@@ -697,19 +693,7 @@ pub fn refresh_queue(app: &Rc<App>) {
     if !app.queue_wired.replace(true) {
         let a = app.clone();
         list.connect_row_activated(move |_, row| {
-            let items = a.queue.borrow().items.clone();
-            a.play_items(items, row.index() as usize);
+            a.play_index(row.index() as usize);
         });
-    }
-}
-
-pub fn shuffle_vec<T>(v: &mut [T]) {
-    // xorshift seeded from the clock: plenty for shuffling a playlist.
-    let mut x = (crate::engine::output::monotonic_us() as u64) | 1;
-    for i in (1..v.len()).rev() {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        v.swap(i, (x % (i as u64 + 1)) as usize);
     }
 }

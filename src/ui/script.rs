@@ -9,6 +9,7 @@
 //! add-to NAME (what the last menu offered) · album-add N NAME ·
 //! playlist N · pl-rename · pl-delete · pl-move FROM TO · pl-remove N · pl-play N · queue-save ·
 //! respond ID (answers the open alert dialog) · action NAME
+//! shuffle on|off · repeat off|all|one
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -58,6 +59,12 @@ pub fn run(app: &Rc<App>, script: &str) {
                 "pause" => app.engine.set_paused(true),
                 "resume" => app.engine.set_paused(false),
                 "next" => app.skip(1),
+                "shuffle" => app.set_shuffle(arg == "on"),
+                "repeat" => app.set_repeat(match arg {
+                    "all" => crate::queue::Repeat::All,
+                    "one" => crate::queue::Repeat::One,
+                    _ => crate::queue::Repeat::Off,
+                }),
                 "seek" => app.seek_to((arg.parse::<f64>().unwrap_or(0.0) * 1e6) as i64),
                 "graph" => app.np.graph.set_mode(if arg == "levels" { graph::Mode::Levels } else { graph::Mode::Spectrum }),
                 "search" => {

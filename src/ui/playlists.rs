@@ -9,7 +9,7 @@ use gtk::{gdk, gio, glib};
 
 use super::App;
 use super::nowplaying::format_time;
-use super::pages::{page, shuffle_vec};
+use super::pages::page;
 use crate::library::{Entry, Playlist, Track};
 use crate::queue::{Item, Source};
 
@@ -453,14 +453,13 @@ fn items(app: &App, entries: &[Entry], start: usize) -> (Vec<Rc<Item>>, usize) {
 
 pub fn play_from(app: &Rc<App>, id: i64, start: usize, shuffle: bool) {
     let Some(pl) = app.library.borrow().playlist(id) else { return };
-    let (mut items, at) = items(app, &pl.entries, start);
+    let (items, at) = items(app, &pl.entries, start);
     if items.is_empty() {
         app.toast("None of this playlist's songs are in the library");
         return;
     }
     if shuffle {
-        shuffle_vec(&mut items);
-        app.play_items(items, 0);
+        app.play_shuffled(items);
     } else {
         let at = at.min(items.len() - 1);
         app.play_items(items, at);
