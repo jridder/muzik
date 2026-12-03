@@ -15,6 +15,7 @@ pub const SECTIONS: &[(&str, &str, &str)] = &[
     ("songs", "Songs", "audio-x-generic-symbolic"),
     ("albums", "Albums", "media-optical-cd-audio-symbolic"),
     ("artists", "Artists", "system-users-symbolic"),
+    ("playlists", "Playlists", "view-list-bullet-symbolic"),
     ("streams", "Streams", "network-wireless-symbolic"),
     ("queue", "Queue", "view-list-symbolic"),
 ];
@@ -37,7 +38,11 @@ pub struct Pages {
     pub station_rows: std::cell::RefCell<Vec<adw::ActionRow>>,
     pub stream_url: adw::EntryRow,
     pub add_station: gtk::Button,
+    pub playlists: super::playlists::Section,
     pub queue_list: gtk::ListBox,
+    pub queue_save: gtk::Button,
+    /// Right-click on a song in the Songs table: (cell widget, x, y, row).
+    pub songs_context: SongsContext,
     pub queue_stack: gtk::Stack,
     pub empty_pages: Vec<adw::StatusPage>,
 }
@@ -72,11 +77,28 @@ fn with_empty(content: &impl IsA<gtk::Widget>, empty: &adw::StatusPage) -> gtk::
     s
 }
 
-fn label_factory(text: impl Fn(&Track) -> String + 'static, dim: bool, numeric: bool) -> gtk::SignalListItemFactory {
+pub type SongsContext = Rc<std::cell::RefCell<Option<Box<dyn Fn(&gtk::Widget, f64, f64, u32)>>>>;
+
+fn label_factory(
+    text: impl Fn(&Track) -> String + 'static,
+    dim: bool,
+    numeric: bool,
+    context: &SongsContext,
+) -> gtk::SignalListItemFactory {
     let f = gtk::SignalListItemFactory::new();
+    let context = context.clone();
     f.connect_setup(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let l = gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).build();
+        let weak = item.downgrade();
+        let ctx = context.clone();
+        super::playlists::on_context_click(&l, move |x, y| {
+            if let (Some(item), Some(f)) = (weak.upgrade(), ctx.borrow().as_ref())
+                && let Some(w) = item.child()
+            {
+                f(&w, x, y, item.position());
+            }
+        });
         if dim {
             l.add_css_class("dim-label");
         }
@@ -115,9 +137,10 @@ impl Pages {
         let songs_filter = gtk::CustomFilter::new(|_| true);
         let filtered = gtk::FilterListModel::new(Some(songs_store.clone()), Some(songs_filter.clone()));
         let songs_model = gtk::SortListModel::new(Some(filtered), None::<gtk::Sorter>);
-        let sel = gtk::SingleSelection::new(Some(songs_model.clone()));
-        sel.set_autoselect(false);
-        sel.set_can_unselect(true);
+        // Several songs can be selected (Ctrl/Shift-click) to add them to a
+        // playlist together.
+        let sel = gtk::MultiSelection::new(Some(songs_model.clone()));
+        let songs_context: SongsContext = Default::default();
         let songs_view = gtk::ColumnView::new(Some(sel));
         songs_view.add_css_class("data-table");
         songs_view.set_reorderable(false);
@@ -130,7 +153,7 @@ impl Pages {
             ("Time", Box::new(|t| format_time(t.duration_ms as i64 * 1000)), Box::new(|t| format!("{:012}", t.duration_ms)), true, true),
         ];
         for (name, text, key, dim, numeric) in cols {
-            let col = gtk::ColumnViewColumn::new(Some(name), Some(label_factory(text, dim, numeric)));
+            let col = gtk::ColumnViewColumn::new(Some(name), Some(label_factory(text, dim, numeric, &songs_context)));
             col.set_sorter(Some(&track_sorter(key)));
             col.set_resizable(true);
             col.set_expand(!numeric);
@@ -184,6 +207,9 @@ impl Pages {
         artists_nav.add(&page("Artists", "artists", &artists_stack, None));
         stack.add_named(&artists_nav, Some("artists"));
 
+        let playlists = super::playlists::section();
+        stack.add_named(&playlists.nav, Some("playlists"));
+
         // Streams: play a URL, or a bookmark.
         let prefs = adw::PreferencesPage::new();
         let play_group = adw::PreferencesGroup::builder()
@@ -224,8 +250,12 @@ impl Pages {
         let queue_stack = gtk::Stack::new();
         queue_stack.add_named(&scroller, Some("content"));
         queue_stack.add_named(&queue_empty, Some("empty"));
+        let queue_save = gtk::Button::from_icon_name("document-save-symbolic");
+        queue_save.set_tooltip_text(Some("Save as Playlist"));
+        let queue_header = adw::HeaderBar::new();
+        queue_header.pack_end(&queue_save);
         let queue_nav = adw::NavigationView::new();
-        queue_nav.add(&page("Queue", "queue", &queue_stack, None));
+        queue_nav.add(&page("Queue", "queue", &queue_stack, Some(&queue_header)));
         stack.add_named(&queue_nav, Some("queue"));
 
         Pages {
@@ -246,7 +276,10 @@ impl Pages {
             station_rows: Default::default(),
             stream_url,
             add_station,
+            playlists,
             queue_list,
+            queue_save,
+            songs_context,
             queue_stack,
             empty_pages,
         }
@@ -282,6 +315,31 @@ pub fn wire(app: &Rc<App>) {
             .map(|o| o.borrow::<Rc<Track>>().clone())
             .collect();
         a.play_tracks(&tracks, pos as usize);
+    });
+    let a = Rc::downgrade(app);
+    p.songs_context.replace(Some(Box::new(move |w, x, y, pos| {
+        let Some(a) = a.upgrade() else { return };
+        let Some(sel) = a.pages.songs_view.model().and_downcast::<gtk::MultiSelection>() else { return };
+        // Right-clicking outside the selection selects just that song.
+        if !sel.is_selected(pos) {
+            sel.select_item(pos, true);
+        }
+        let set = sel.selection();
+        let model = &a.pages.songs_model;
+        let tracks: Vec<Rc<Track>> = (0..set.size())
+            .filter_map(|i| model.item(set.nth(i as u32)).and_downcast::<glib::BoxedAnyObject>())
+            .map(|o| o.borrow::<Rc<Track>>().clone())
+            .collect();
+        let label = if tracks.len() == 1 { "_Play".to_string() } else { format!("_Play {} Songs", tracks.len()) };
+        a.set_adding(super::playlists::track_entries(&tracks));
+        super::playlists::popup_at(w, &super::playlists::context_menu(&a, Some(&label)), x, y);
+    })));
+    let a = app.clone();
+    p.queue_save.connect_clicked(move |_| {
+        let entries: Vec<_> = a.queue.borrow().items.iter().map(|i| super::playlists::entry_for(i)).collect();
+        if !entries.is_empty() {
+            super::playlists::new_playlist(&a, entries, "Queue");
+        }
     });
 
     // Albums.
@@ -442,6 +500,11 @@ pub fn album_page(app: &Rc<App>, album: &Rc<Album>) -> adw::NavigationPage {
         .build();
     buttons.append(&play);
     buttons.append(&shuffle);
+    let tracks = album.tracks.clone();
+    let add = super::playlists::add_button(app, move || super::playlists::track_entries(&tracks));
+    add.add_css_class("circular");
+    add.set_valign(gtk::Align::Center);
+    buttons.append(&add);
     info.append(&buttons);
     head.append(&info);
     content.append(&head);
@@ -468,6 +531,14 @@ pub fn album_page(app: &Rc<App>, album: &Rc<Album>) -> adw::NavigationPage {
                 .css_classes(["dim-label", "numeric"])
                 .build(),
         );
+        let a = Rc::downgrade(app);
+        let (t, r) = (t.clone(), row.clone());
+        super::playlists::on_context_click(&row, move |x, y| {
+            if let Some(a) = a.upgrade() {
+                a.set_adding(super::playlists::track_entries(std::slice::from_ref(&t)));
+                super::playlists::popup_at(&r, &super::playlists::context_menu(&a, None), x, y);
+            }
+        });
         list.append(&row);
     }
     let a = app.clone();

@@ -21,6 +21,8 @@ pub struct NowPlaying {
     pub elapsed: gtk::Label,
     pub length: gtk::Label,
     pub bookmark: gtk::Button,
+    /// "Add to Playlist" for what is playing (made by the app).
+    pub add: std::cell::RefCell<Option<gtk::MenuButton>>,
     pub volume: gtk::Scale,
     pub volume_icon: gtk::Image,
     /// Clock time (µs) until which ticks leave the slider alone (after a seek).
@@ -144,6 +146,7 @@ impl NowPlaying {
             elapsed,
             length,
             bookmark,
+            add: Default::default(),
             volume,
             volume_icon,
             seek_hold_until: Cell::new(0),

@@ -28,7 +28,7 @@ google-chrome --headless=new --no-first-run --disable-gpu --user-data-dir="$chro
 chrome_pid=$!
 
 "$here/scripts/sdk.sh" bash -c "
-    gtk4-broadwayd :$display >/dev/null 2>&1 &
+    gtk4-broadwayd :$display >\${BROADWAY_LOG:-/dev/null} 2>&1 &
     bw=\$!
     sleep 1
     GDK_BACKEND=broadway BROADWAY_DISPLAY=:$display MUZIK_HOME='$home' \

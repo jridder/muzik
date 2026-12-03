@@ -5,6 +5,10 @@
 //! play-song N · play-url URL · pause · resume · next · seek SECONDS ·
 //! graph spectrum|levels · search TEXT · bookmark · prefs · close-dialog ·
 //! shot FILE.png · quit
+//! Playlists: playlist-new NAME · select-songs N,N… · songs-menu N ·
+//! add-to NAME (what the last menu offered) · album-add N NAME ·
+//! playlist N · pl-rename · pl-delete · pl-move FROM TO · pl-remove N · pl-play N · queue-save ·
+//! respond ID (answers the open alert dialog) · action NAME
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -38,7 +42,7 @@ pub fn run(app: &Rc<App>, script: &str) {
                     app.pages.artists_list.emit_by_name::<()>("activate", &[&arg.parse::<u32>().unwrap_or(0)]);
                 }
                 "back" => {
-                    for nav in [&app.pages.albums_nav, &app.pages.artists_nav] {
+                    for nav in [&app.pages.albums_nav, &app.pages.artists_nav, &app.pages.playlists.nav] {
                         nav.pop();
                     }
                 }
@@ -68,6 +72,83 @@ pub fn run(app: &Rc<App>, script: &str) {
                     }
                 }
                 "shot" => screenshot(&app.window, arg),
+                "playlist-new" => {
+                    super::playlists::create(&app, arg, &[], true);
+                }
+                "select-songs" => {
+                    app.select_section("songs");
+                    if let Some(sel) = app.pages.songs_view.model().and_downcast::<gtk::MultiSelection>() {
+                        sel.unselect_all();
+                        for n in arg.split(',').filter_map(|n| n.trim().parse::<u32>().ok()) {
+                            sel.select_item(n, false);
+                        }
+                    }
+                }
+                "songs-menu" => {
+                    app.select_section("songs");
+                    let n: u32 = arg.parse().unwrap_or(0);
+                    let view = app.pages.songs_view.clone().upcast::<gtk::Widget>();
+                    if let Some(f) = app.pages.songs_context.borrow().as_ref() {
+                        f(&view, 120.0, 40.0 + 20.0 * n as f64, n);
+                    }
+                }
+                "add-to" => {
+                    let id = app.library.borrow().playlists().into_iter().find(|p| p.name == arg).map(|p| p.id);
+                    match id {
+                        Some(id) => {
+                            let _ = app.window.application().map(|g| g.activate_action("playlist-add", Some(&id.to_variant())));
+                        }
+                        None => log::warn!("script: no playlist {arg}"),
+                    }
+                }
+                "album-add" => {
+                    let (n, name) = arg.split_once(' ').unwrap_or((arg, ""));
+                    if let Some(o) = app.pages.albums_store.item(n.parse().unwrap_or(0)).and_downcast::<glib::BoxedAnyObject>() {
+                        let tracks = o.borrow::<Rc<crate::library::Album>>().tracks.clone();
+                        app.set_adding(super::playlists::track_entries(&tracks));
+                    }
+                    let id = app.library.borrow().playlists().into_iter().find(|p| p.name == name).map(|p| p.id);
+                    if let Some(id) = id {
+                        let _ = app.window.application().map(|g| g.activate_action("playlist-add", Some(&id.to_variant())));
+                    }
+                }
+                "playlist" => {
+                    app.select_section("playlists");
+                    app.pages.playlists.nav.pop_to_tag("playlists");
+                    let lists = app.library.borrow().playlists();
+                    if let Some(p) = lists.get(arg.parse::<usize>().unwrap_or(0)) {
+                        super::playlists::open(&app, p.id);
+                    }
+                }
+                "pl-rename" | "pl-delete" => {
+                    if let Some(id) = app.playlist_view.borrow().as_ref().map(|v| v.id) {
+                        if name == "pl-rename" {
+                            super::playlists::rename(&app, id);
+                        } else {
+                            super::playlists::delete(&app, id);
+                        }
+                    }
+                }
+                "pl-move" | "pl-remove" | "pl-play" => {
+                    let id = app.playlist_view.borrow().as_ref().map(|v| v.id);
+                    let nums: Vec<usize> = arg.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+                    match (id, name, nums.as_slice()) {
+                        (Some(id), "pl-move", [from, to]) => super::playlists::move_entry(&app, id, *from, *to),
+                        (Some(id), "pl-remove", [n]) => super::playlists::remove_entry(&app, id, *n),
+                        (Some(id), "pl-play", [n]) => super::playlists::play_from(&app, id, *n, false),
+                        _ => log::warn!("script: {cmd}: no playlist open or bad arguments"),
+                    }
+                }
+                "queue-save" => app.pages.queue_save.emit_clicked(),
+                "respond" => {
+                    if let Some(d) = app.window.visible_dialog().and_downcast::<adw::AlertDialog>() {
+                        d.emit_by_name::<()>("response", &[&arg]);
+                        d.close();
+                    }
+                }
+                "action" => {
+                    let _ = app.window.application().map(|g| g.activate_action(arg, None));
+                }
                 "quit" => {
                     app.window.close();
                     break;

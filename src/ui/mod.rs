@@ -5,6 +5,7 @@ mod dialogs;
 mod graph;
 mod nowplaying;
 mod pages;
+mod playlists;
 mod script;
 
 use std::cell::{Cell, RefCell};
@@ -18,7 +19,7 @@ use gtk::{gio, glib};
 
 use crate::engine::{Engine, EngineEvent, State, StopReason};
 use crate::covers::{self, Covers, Request};
-use crate::library::{self, Cover, Library, Track};
+use crate::library::{self, Cover, Entry, Library, Track};
 use crate::queue::{Item, Queue};
 use crate::settings::{Dirs, Settings};
 use nowplaying::NowPlaying;
@@ -52,6 +53,11 @@ pub struct App {
     pub queue_wired: Cell<bool>,
     pub folders_changed: RefCell<Option<Rc<dyn Fn()>>>,
     pub mpris: RefCell<Option<Rc<crate::mpris::Mpris>>>,
+    /// Library tracks by path (playlists keep paths).
+    pub tracks_by_path: RefCell<HashMap<PathBuf, Rc<Track>>>,
+    /// What an open "Add to Playlist" (or right-click) menu acts on.
+    adding: RefCell<Vec<Entry>>,
+    pub playlist_view: RefCell<Option<playlists::View>>,
 }
 
 /// What is playing, as shown in the now-playing bar and told to MPRIS.
@@ -81,6 +87,8 @@ muzik-graph { margin: 6px 12px 0 12px; }
 .album-tile { padding: 6px; }
 .play-button { min-width: 40px; min-height: 40px; }
 row.playing { font-weight: bold; }
+image.drag-handle { color: alpha(currentColor, 0.55); }
+row.drop-here { box-shadow: inset 0 2px var(--accent-bg-color); }
 ";
 
 pub fn run() -> glib::ExitCode {
@@ -239,11 +247,15 @@ impl App {
             queue_wired: Cell::new(false),
             folders_changed: Default::default(),
             mpris: Default::default(),
+            tracks_by_path: Default::default(),
+            adding: Default::default(),
+            playlist_view: Default::default(),
         });
         graph_source.replace(Some(Rc::downgrade(&app)));
 
         app.wire(gapp);
         pages::wire(&app);
+        playlists::wire(&app);
         app.load_library();
         pages::refresh_stations(&app);
         pages::refresh_queue(&app);
@@ -317,6 +329,19 @@ impl App {
         });
         let a = self.clone();
         self.np.bookmark.connect_clicked(move |_| a.toggle_bookmark());
+        let a = Rc::downgrade(self);
+        let add = playlists::add_button(self, move || {
+            a.upgrade()
+                .and_then(|a| a.current_index().and_then(|i| a.queue.borrow().get(i)))
+                .map(|i| vec![playlists::entry_for(&i)])
+                .unwrap_or_default()
+        });
+        add.add_css_class("flat");
+        add.add_css_class("circular");
+        add.set_valign(gtk::Align::Center);
+        add.set_visible(false);
+        self.np.bookmark.parent().and_downcast::<gtk::Box>().unwrap().insert_child_after(&add, Some(&self.np.bookmark));
+        self.np.add.replace(Some(add));
         let a = self.clone();
         self.np.graph.connect_mode_changed(move |m| {
             a.settings.borrow_mut().graph = match m {
@@ -355,6 +380,42 @@ impl App {
                 a.pages.songs_search.grab_focus();
             }),
         );
+        let a = self.clone();
+        action("playlist-new", Box::new(move || playlists::new_playlist(&a, vec![], "Playlist")));
+        let a = self.clone();
+        action(
+            "playlist-new-with",
+            Box::new(move || {
+                let entries = a.adding.borrow().clone();
+                playlists::new_playlist(&a, entries, "Playlist");
+            }),
+        );
+        let a = self.clone();
+        action(
+            "play-adding",
+            Box::new(move || {
+                let entries = a.adding.borrow().clone();
+                let lib = a.tracks_by_path.borrow();
+                let tracks: Vec<Rc<Track>> = entries
+                    .iter()
+                    .filter_map(|e| match e {
+                        Entry::Track(p) => lib.get(p).cloned(),
+                        Entry::Stream { .. } => None,
+                    })
+                    .collect();
+                drop(lib);
+                a.play_tracks(&tracks, 0);
+            }),
+        );
+        let act = gio::SimpleAction::new("playlist-add", Some(glib::VariantTy::INT64));
+        let a = self.clone();
+        act.connect_activate(move |_, v| {
+            if let Some(id) = v.and_then(|v| v.get::<i64>()) {
+                let entries = a.adding.borrow().clone();
+                playlists::add(&a, id, &entries);
+            }
+        });
+        gapp.add_action(&act);
         let w = self.window.clone();
         action("quit", Box::new(move || w.close()));
         gapp.set_accels_for_action("app.quit", &["<Control>q"]);
@@ -367,6 +428,15 @@ impl App {
 
     pub fn toast(&self, text: &str) {
         self.toasts.add_toast(adw::Toast::new(text));
+    }
+
+    pub fn add_toast(&self, t: adw::Toast) {
+        self.toasts.add_toast(t);
+    }
+
+    /// Sets what the next "Add to Playlist" menu choice adds.
+    pub fn set_adding(&self, entries: Vec<Entry>) {
+        self.adding.replace(entries);
     }
 
     pub fn save_settings(&self) {
@@ -412,6 +482,7 @@ impl App {
 
     fn load_library(self: &Rc<Self>) {
         let tracks = self.library.borrow().tracks();
+        self.tracks_by_path.replace(tracks.iter().map(|t| (t.path.clone(), t.clone())).collect());
         let albums: Vec<Rc<library::Album>> = library::albums(&tracks).into_iter().map(Rc::new).collect();
         let artists: Vec<(String, Vec<Rc<library::Album>>)> = library::artists(
             &albums.iter().map(|a| (**a).clone()).collect::<Vec<_>>(),
@@ -466,6 +537,8 @@ impl App {
                 "No music was found in your music folders. Add another folder?"
             }));
         }
+        // Song counts and missing songs follow the library.
+        playlists::refresh(self);
     }
 
     /// Scans the music folders in the background, then reloads the views.
@@ -805,6 +878,9 @@ impl App {
         }
         let is_stream = item.is_some_and(|i| i.is_stream());
         self.np.bookmark.set_visible(is_stream);
+        if let Some(add) = self.np.add.borrow().as_ref() {
+            add.set_visible(item.is_some());
+        }
         if is_stream {
             self.np.position.set_sensitive(false);
         }

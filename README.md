@@ -8,6 +8,10 @@ graph of the sound as you hear it.
   one get their cover from MusicBrainz and the Cover Art Archive (or the
   iTunes search); internet radio shows the cover and album of the song
   playing. This can be turned off in Preferences.
+- **Playlists**: make them from the Songs table (select several, right-click),
+  an album, the song playing or the whole queue; reorder by dragging or from
+  a song's menu, remove with undo, rename, delete, export as M3U. Playlists
+  can hold radio streams too.
 - **Internet radio**: play any stream URL (`.pls` and `.m3u` playlists too),
   bookmark the ones you like, and see what's playing (station names and
   now-playing titles from ICY metadata)

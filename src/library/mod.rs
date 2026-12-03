@@ -52,6 +52,22 @@ impl Album {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playlist {
+    pub id: i64,
+    pub name: String,
+    /// Paths and URLs in order (see `Entry`).
+    pub entries: Vec<Entry>,
+}
+
+/// One song or stream in a playlist. Songs are kept by path, so a
+/// playlist survives rescans (and shows songs that are gone as missing).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Entry {
+    Track(PathBuf),
+    Stream { name: String, url: String },
+}
+
 /// How an album is known in the covers table.
 pub fn album_key(artist: &str, album: &str) -> String {
     format!("album\u{1f}{}\u{1f}{}", artist.to_lowercase(), album.to_lowercase())
@@ -100,6 +116,19 @@ CREATE TABLE IF NOT EXISTS stations (
     name TEXT NOT NULL,
     url TEXT NOT NULL,
     position INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS playlists (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS playlist_entries (
+    playlist INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    path TEXT,
+    url TEXT,
+    name TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (playlist, position)
 );
 CREATE TABLE IF NOT EXISTS covers (
     key TEXT PRIMARY KEY,
@@ -234,6 +263,87 @@ impl Library {
             params![key, c.art.as_ref().map(|p| p.to_string_lossy().into_owned()), c.album, c.checked],
         )?;
         Ok(())
+    }
+
+    /// All playlists, A to Z, with their entries.
+    pub fn playlists(&self) -> Vec<Playlist> {
+        let mut st = self.db.prepare("SELECT id, name FROM playlists ORDER BY lower(name), id").unwrap();
+        let lists: Vec<(i64, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        lists
+            .into_iter()
+            .map(|(id, name)| Playlist { id, name, entries: self.entries(id) })
+            .collect()
+    }
+
+    pub fn playlist(&self, id: i64) -> Option<Playlist> {
+        let name: String = self
+            .db
+            .query_row("SELECT name FROM playlists WHERE id = ?1", [id], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()?;
+        Some(Playlist { id, name, entries: self.entries(id) })
+    }
+
+    fn entries(&self, id: i64) -> Vec<Entry> {
+        let mut st = self
+            .db
+            .prepare("SELECT path, url, name FROM playlist_entries WHERE playlist = ?1 ORDER BY position")
+            .unwrap();
+        st.query_map([id], |r| {
+            let (path, url, name): (Option<String>, Option<String>, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            Ok(match (path, url) {
+                (Some(p), _) => Some(Entry::Track(PathBuf::from(p))),
+                (None, Some(url)) => Some(Entry::Stream { name, url }),
+                _ => None,
+            })
+        })
+        .unwrap()
+        .filter_map(|r| r.ok().flatten())
+        .collect()
+    }
+
+    pub fn create_playlist(&self, name: &str, entries: &[Entry]) -> rusqlite::Result<i64> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.db.execute("INSERT INTO playlists (name, created) VALUES (?1, ?2)", params![name, now])?;
+        let id = self.db.last_insert_rowid();
+        self.set_entries(id, entries)?;
+        Ok(id)
+    }
+
+    pub fn rename_playlist(&self, id: i64, name: &str) -> rusqlite::Result<()> {
+        self.db.execute("UPDATE playlists SET name = ?2 WHERE id = ?1", params![id, name])?;
+        Ok(())
+    }
+
+    pub fn delete_playlist(&self, id: i64) -> rusqlite::Result<()> {
+        self.db.execute("DELETE FROM playlist_entries WHERE playlist = ?1", [id])?;
+        self.db.execute("DELETE FROM playlists WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Replaces a playlist's entries (after adding, removing or moving).
+    pub fn set_entries(&self, id: i64, entries: &[Entry]) -> rusqlite::Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("DELETE FROM playlist_entries WHERE playlist = ?1", [id])?;
+        {
+            let mut ins = tx.prepare(
+                "INSERT INTO playlist_entries (playlist, position, path, url, name) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (i, e) in entries.iter().enumerate() {
+                match e {
+                    Entry::Track(p) => ins.execute(params![id, i as i64, p.to_string_lossy(), None::<String>, ""])?,
+                    Entry::Stream { name, url } => ins.execute(params![id, i as i64, None::<String>, url, name])?,
+                };
+            }
+        }
+        tx.commit()
     }
 
     pub fn stations(&self) -> Vec<Station> {
@@ -380,6 +490,26 @@ mod tests {
         assert_eq!(lib.station_by_url(&s.url).unwrap().name, "Renamed");
         lib.remove_station(s.id).unwrap();
         assert_eq!(lib.stations().len(), 1);
+    }
+
+    #[test]
+    fn playlists_round_trip() {
+        let lib = Library::in_memory();
+        let a = Entry::Track("/m/a.flac".into());
+        let b = Entry::Stream { name: "Radio".into(), url: "http://example.invalid/s".into() };
+        let id = lib.create_playlist("Mix", &[a.clone(), b.clone()]).unwrap();
+        lib.create_playlist("another", &[]).unwrap();
+        let all = lib.playlists();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].name, "another");
+        assert_eq!(lib.playlist(id).unwrap().entries, vec![a.clone(), b.clone()]);
+        lib.set_entries(id, &[b.clone(), a.clone(), a.clone()]).unwrap();
+        assert_eq!(lib.playlist(id).unwrap().entries, vec![b, a.clone(), a]);
+        lib.rename_playlist(id, "Renamed").unwrap();
+        assert_eq!(lib.playlist(id).unwrap().name, "Renamed");
+        lib.delete_playlist(id).unwrap();
+        assert!(lib.playlist(id).is_none());
+        assert_eq!(lib.playlists().len(), 1);
     }
 
     #[test]
